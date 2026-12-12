@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Directory Scans Fail Closed**: `scan <directory>` now exits with status code `1`, lists every file it could not parse, and writes no report when any candidate policy file (raw `sudoers`, malformed `.json`, or JSON carrying a policy key that does not decode as a policy) fails to parse. Previously such files were skipped with a warning, so a clean report and a passing `--fail-on` gate could hide an unparsed drop-in. A directory in which nothing could be audited is now an error as well. Well-formed JSON carrying no policy key is still skipped with a warning.
+- **Go Toolchain**: Bumped minimum Go version in `go.mod` to `1.27.5` for the standard-library fixes `GO-2026-7038` (`encoding/json`) and `GO-2026-7049`, `GO-2026-7051`, `GO-2026-7052` (`net/http`).
 
 ### Fixed
 - **`NOEXEC` Mitigation (Default Audit Output)**: `systemd-run`, `at`, `snap`, and `virsh` are no longer downgraded to `SUDO-GTFO-003` (`LOW`) under `NOEXEC`, because their catalogued techniques hand execution to a daemon and never call `exec` in the `sudo` process. Rules granting them now report `SUDO-GTFO-001`/`002`.
