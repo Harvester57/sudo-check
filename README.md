@@ -230,6 +230,7 @@ jobs:
 - `--check-shadowing`: Enable `SUDO-CMD-015` shadowing analysis (default `true`; defaults to `false` when `--dropin` is enabled unless explicitly set).
 - `--check-expiry`: Enable `SUDO-CMD-016` `NOTBEFORE`/`NOTAFTER` validity window checks against current UTC time.
 - `--fix-patch <string>`: Write a `visudo`-validated hardening unified diff patch for a single raw `sudoers` file target.
+- `--host <string>`: Target hostname used to expand `%h` in `#include`/`@include` directives during offline scans (disabled by default for determinism).
 
 ### System Scan Flags (`system`)
 - `--sudoers-file <string>`: Path to target sudoers file (default `"/etc/sudoers"`).
