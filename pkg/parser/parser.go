@@ -124,6 +124,24 @@ func IsJSONPolicy(data []byte) bool {
 	return true
 }
 
+// HasJSONPolicyKey reports whether data is a JSON object carrying at least one top-level
+// cvtsudoers policy key (such as "User_Specs"). Unlike IsJSONPolicy it tolerates unknown
+// sibling keys, so callers can tell a policy export that IsJSONPolicy rejects from
+// unrelated JSON metadata.
+func HasJSONPolicyKey(data []byte) bool {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return false
+	}
+	for k := range obj {
+		if validJSONPolicyKeys[k] {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseOptions configures deterministic policy parsing behavior.
 type ParseOptions struct {
 	// Hostname sets the target short hostname used to expand "%h" in #include/@include

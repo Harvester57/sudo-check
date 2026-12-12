@@ -17,7 +17,7 @@ It scans raw `sudoers` configuration files (including `#include`/`@include` and 
   - Resolves recursive `inherit` chains (e.g., `vim`, `systemctl`, `journalctl`, `git`, `crontab`) and binary aliases, and supports merging custom site catalogs via `--custom-gtfobins`.
   - Normalizes versioned and distribution-specific binary names (e.g., `python3.11`, `vim.basic`, `gawk`, `nc.openbsd`).
   - Consolidates findings to one finding per `(rule, binary, function)` with function-accurate `noexec` mitigation awareness (`shell`/`command` vs. `library-load`, `file-read`, `file-write`, `suid`, `sudo`, `capabilities`).
-  - Optional `--subcommand-aware` evaluation downgrades genuinely constrained enterprise command invocations (e.g., `systemctl restart nginx.service`, `git status --short`, non-sensitive `cat`/`head`/`tail` file paths, or `apt-get update`) with `Exploitability: CONSTRAINED`.
+  - Optional `--subcommand-aware` evaluation downgrades genuinely constrained enterprise command invocations (e.g., `systemctl restart nginx.service`, `git rev-parse HEAD`, `cat`/`head`/`tail` on fixed paths outside known credential, key, device, and kernel memory locations, or `apt-get update`) with `Exploitability: CONSTRAINED`. `git status`, `git describe`, and `service <unit> status` are never downgraded because they can run a repository-configured hook or a pager.
 - **Defaults Auditing (Global & Scoped)**:
   - Evaluates `Defaults` sequentially using `sudo`'s last-match-wins semantics (`=`, `+=`, `-=`, `!flag`) across global and scoped (`Defaults@host`, `Defaults:user`, `Defaults!cmnd`, `Defaults>runas`) bindings.
   - Audits `secure_path`, `env_reset`, `use_pty`, `noexec`, `requiretty`, `umask`, `ignore_dot`, `visiblepw`, `pwfeedback`, `!authenticate`, `setenv`, `sudoedit_follow`, `!sudoedit_checkdir`, `timestamp_timeout`, `passwd_timeout`, `timestamp_type=global`, `runchroot`, `runcwd=*`, `logfile`, `rootpw`/`targetpw`/`runaspw`, and 90+ dangerous environment variables/prefixes in `env_keep`, `env_check`, and `env_delete`.
@@ -102,6 +102,8 @@ Analyze a raw `sudoers` file, a `sudoers.d` directory, a directory containing a 
 ```bash
 ./sudo-check scan /path/to/sudoers -o reports/
 ```
+
+Directory scans fail closed. Candidate policy files are `sudoers`, `*.sudoers`, extensionless names (drop-ins), `*.json`, `*.ldif`, and `*.sudoll`; dotfiles, editor backups (`*~`, `*.bak`, `*.swp`), and common documentation files (`README`, `LICENSE`, `Makefile`, ...) are ignored. If any candidate cannot be parsed, the scan lists every such file, writes no report, and exits with status code `1`. Well-formed JSON carrying no policy key (for example unrelated metadata) is the only candidate skipped with a warning.
 
 Scan from standard input (`-`), e.g. piping `sudo -ll` output directly:
 ```bash

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Directory Scans Fail Closed**: `scan <directory>` now exits with status code `1`, lists every file it could not parse, and writes no report when any candidate policy file (raw `sudoers`, malformed `.json`, or JSON carrying a policy key that does not decode as a policy) fails to parse. Previously such files were skipped with a warning, so a clean report and a passing `--fail-on` gate could hide an unparsed drop-in. A directory in which nothing could be audited is now an error as well. Well-formed JSON carrying no policy key is still skipped with a warning.
+
+### Fixed
+- **`NOEXEC` Mitigation (Default Audit Output)**: `systemd-run`, `at`, `snap`, and `virsh` are no longer downgraded to `SUDO-GTFO-003` (`LOW`) under `NOEXEC`, because their catalogued techniques hand execution to a daemon and never call `exec` in the `sudo` process. Rules granting them now report `SUDO-GTFO-001`/`002`.
+- **`--subcommand-aware` Downgrades**:
+  - `cat`/`head`/`tail` are no longer marked `CONSTRAINED` for raw devices, `/proc` and `/sys`, other accounts' data, service state under `/var/lib`, key and credential stores under `/etc`, or paths that look like credential material (for example `/dev/sda1`, `/etc/krb5.keytab`, `/etc/shadow-`, `*.key`, `*.env`).
+  - `git status` and `git describe` are no longer downgraded: both honor repository-local configuration (`core.fsmonitor`, `pager.describe` with `core.pager`) in the caller-controlled working directory.
+  - `service <unit> status` is no longer downgraded, matching the existing refusal of `systemctl status`.
+
 ## [0.3.0] - 2026-11-23
 
 ### Added

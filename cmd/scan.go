@@ -44,6 +44,15 @@ func isIgnoredDocFile(name string) bool {
 	return ignoredDocFiles[strings.ToLower(name)]
 }
 
+// isWellFormedJSON reports whether data is a syntactically valid JSON document
+// (ignoring a UTF-8 byte order mark and surrounding whitespace). Directory scans use
+// it to tell unrelated JSON metadata, which is skipped, from a truncated or corrupt
+// policy export, which must fail the scan.
+func isWellFormedJSON(data []byte) bool {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	return len(trimmed) > 0 && json.Valid(trimmed)
+}
+
 func normalizePathKey(p string) string {
 	native := filepath.FromSlash(p)
 	if abs, err := filepath.Abs(native); err == nil {
@@ -203,6 +212,14 @@ var scanCmd = &cobra.Command{
 				return fmt.Errorf("no sudoers, JSON, or LDIF policy files found at target path: %s", targetPath)
 			}
 
+			// Directory scans fail closed: a candidate policy file that cannot be parsed is
+			// never skipped, because a report (or a passing --fail-on gate) that silently
+			// omits part of the policy is worse than no report. Every failure is collected
+			// so one run lists them all, then the scan aborts before any report is written.
+			// Only well-formed JSON carrying no policy key at all is skipped with a warning.
+			var parseFailures []string
+			auditedFiles := 0
+
 			visitedFiles := make(map[string]bool)
 			for _, file := range files {
 				if visitedFiles[normalizePathKey(file)] {
@@ -222,7 +239,7 @@ var scanCmd = &cobra.Command{
 					var p audit.SudoersPolicy
 					if err := json.Unmarshal(data, &p); err != nil {
 						if info.IsDir() {
-							fmt.Fprintf(os.Stderr, "Warning: failed to parse JSON in %s (skipping): %v\n", file, err)
+							parseFailures = append(parseFailures, fmt.Sprintf("%s: %v", filepath.ToSlash(file), err))
 							continue
 						}
 						return fmt.Errorf("failed to parse JSON in %s: %w", file, err)
@@ -230,7 +247,14 @@ var scanCmd = &cobra.Command{
 					policy = &p
 				} else if strings.HasSuffix(strings.ToLower(file), ".json") {
 					if info.IsDir() {
-						fmt.Fprintf(os.Stderr, "Warning: skipping non-policy JSON file %s: invalid JSON policy\n", file)
+						switch {
+						case !isWellFormedJSON(data):
+							parseFailures = append(parseFailures, fmt.Sprintf("%s: malformed JSON", filepath.ToSlash(file)))
+						case parser.HasJSONPolicyKey(data):
+							parseFailures = append(parseFailures, fmt.Sprintf("%s: JSON policy has unrecognized top-level keys", filepath.ToSlash(file)))
+						default:
+							fmt.Fprintf(os.Stderr, "Warning: skipping non-policy JSON file %s: invalid JSON policy\n", file)
+						}
 						continue
 					}
 					return fmt.Errorf("failed to parse JSON in %s: invalid JSON policy", file)
@@ -241,7 +265,7 @@ var scanCmd = &cobra.Command{
 					})
 					if err != nil {
 						if info.IsDir() {
-							fmt.Fprintf(os.Stderr, "Warning: failed to parse sudoers file %s (skipping): %v\n", file, err)
+							parseFailures = append(parseFailures, fmt.Sprintf("%s: %v", filepath.ToSlash(file), err))
 							continue
 						}
 						return fmt.Errorf("failed to parse sudoers file %s: %w", file, err)
@@ -249,6 +273,7 @@ var scanCmd = &cobra.Command{
 					policy = p
 				}
 
+				auditedFiles++
 				visitedFiles[normalizePathKey(file)] = true
 				for _, inc := range policy.IncludedFiles {
 					visitedFiles[normalizePathKey(inc)] = true
@@ -262,6 +287,14 @@ var scanCmd = &cobra.Command{
 					}
 				}
 				combinedFindings = append(combinedFindings, findings...)
+			}
+
+			if len(parseFailures) > 0 {
+				return fmt.Errorf("%d policy file(s) under %s could not be parsed and were not audited; no report was generated:\n  - %s",
+					len(parseFailures), targetPath, strings.Join(parseFailures, "\n  - "))
+			}
+			if auditedFiles == 0 {
+				return fmt.Errorf("no auditable sudoers, JSON, or LDIF policy files found at target path: %s", targetPath)
 			}
 		}
 

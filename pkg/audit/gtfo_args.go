@@ -71,12 +71,13 @@ var (
 		"is-enabled":        true,
 	}
 
+	// "status" is deliberately absent: on systemd hosts 'service <unit> status' runs
+	// 'systemctl status', which is refused above for the same pager-escape reason.
 	gtfoArgServiceSafeActions = map[string]bool{
 		"start":   true,
 		"stop":    true,
 		"restart": true,
 		"reload":  true,
-		"status":  true,
 	}
 
 	gtfoArgGitDangerousExact = map[string]bool{
@@ -113,14 +114,6 @@ var (
 		"--pager=",
 	}
 
-	gtfoArgGitStatusSafeFlags = map[string]bool{
-		"-s":          true,
-		"--short":     true,
-		"--porcelain": true,
-		"-b":          true,
-		"--branch":    true,
-	}
-
 	gtfoArgGitRevParseSafeFlags = map[string]bool{
 		"--short":               true,
 		"--abbrev-ref":          true,
@@ -131,13 +124,38 @@ var (
 		"--symbolic-full-name":  true,
 	}
 
-	gtfoArgGitDescribeSafeFlags = map[string]bool{
-		"--tags":        true,
-		"--always":      true,
-		"--long":        true,
-		"--dirty":       true,
-		"--exact-match": true,
-		"--all":         true,
+	// gtfoArgSensitiveReadTrees lists directory trees (and single files) whose contents
+	// are secrets or raw system state when read as root. They are checked in addition to
+	// the write-sensitive targets in isSensitiveSudoeditTarget, which only covers files
+	// whose modification leads to root.
+	gtfoArgSensitiveReadTrees = []string{
+		// Raw devices and kernel or process memory
+		"/dev", "/proc", "/sys",
+		// Boot images, runtime credentials and sockets
+		"/boot", "/run", "/var/run",
+		// Other accounts' data
+		"/home", "/root", "/var/mail", "/var/spool",
+		// Service state (databases, container layers, cached credentials) and its backups
+		"/var/lib", "/var/backups",
+		// Keys and credentials under /etc
+		"/etc/ssh", "/etc/ssl/private", "/etc/pki", "/etc/letsencrypt",
+		"/etc/krb5.keytab", "/etc/krb5kdc", "/etc/sssd",
+		"/etc/wireguard", "/etc/openvpn", "/etc/ipsec.secrets", "/etc/ipsec.d", "/etc/swanctl", "/etc/ppp",
+		"/etc/NetworkManager", "/etc/netplan", "/etc/wpa_supplicant",
+		"/etc/kubernetes", "/etc/rancher", "/etc/docker", "/etc/samba",
+	}
+
+	// gtfoArgSecretPathMarkers are lowercase substrings that mark a path as likely
+	// credential material wherever it lives (for example /etc/shadow- or /opt/app/api_token).
+	gtfoArgSecretPathMarkers = []string{
+		"shadow", "passwd", "password", "secret", "credential", "token", "keytab", "private",
+		"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "authorized_keys", "kubeconfig",
+	}
+
+	// gtfoArgSecretPathSuffixes are lowercase file name suffixes used for key stores and
+	// environment files that commonly hold credentials.
+	gtfoArgSecretPathSuffixes = []string{
+		".key", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".env", ".netrc", ".pgpass",
 	}
 )
 
@@ -299,11 +317,39 @@ func gtfoArgEvalFileReader(bin string, args []string, fn string) (bool, string) 
 		if !strings.HasPrefix(arg, "/") || strings.HasSuffix(arg, "/") {
 			return false, ""
 		}
-		if isSensitiveSudoeditTarget(arg) {
+		if gtfoArgIsSensitiveReadPath(arg) {
 			return false, ""
 		}
 	}
-	return true, fmt.Sprintf("%s is pinned to explicit non-sensitive absolute file path(s) (%s) without flags, wildcards, or traversal, preventing arbitrary file disclosure", bin, strings.Join(args, " "))
+	return true, fmt.Sprintf("%s is pinned to explicit absolute file path(s) (%s) outside known credential, key, device, and kernel memory locations, without flags, wildcards, or traversal, preventing arbitrary file disclosure", bin, strings.Join(args, " "))
+}
+
+// gtfoArgIsSensitiveReadPath reports whether reading filePath as root discloses
+// credentials, key material, other accounts' data, or raw device and memory contents.
+// It is a deny list, so a path it does not recognize is not proven harmless: callers
+// only ever use a negative result to lower severity, never to drop a finding.
+func gtfoArgIsSensitiveReadPath(filePath string) bool {
+	if isSensitiveSudoeditTarget(filePath) {
+		return true
+	}
+	cleaned := path.Clean(filePath)
+	for _, tree := range gtfoArgSensitiveReadTrees {
+		if cleaned == tree || strings.HasPrefix(cleaned, tree+"/") {
+			return true
+		}
+	}
+	lower := strings.ToLower(cleaned)
+	for _, marker := range gtfoArgSecretPathMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	for _, suffix := range gtfoArgSecretPathSuffixes {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func gtfoArgIsDangerousGitArg(arg string) bool {
@@ -335,22 +381,12 @@ func gtfoArgIsSafeGitRef(arg string) bool {
 	return true
 }
 
-func gtfoArgIsGitAbbrevFlag(arg string) bool {
-	if !strings.HasPrefix(arg, "--abbrev=") {
-		return false
-	}
-	digits := strings.TrimPrefix(arg, "--abbrev=")
-	if digits == "" {
-		return false
-	}
-	for i := 0; i < len(digits); i++ {
-		if digits[i] < '0' || digits[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
+// gtfoArgEvalGit only accepts subcommands that neither refresh the index nor honor a
+// repository-configured pager. sudo keeps the caller's working directory and git trusts
+// a repository owned by SUDO_UID, so the caller controls the repository-local config
+// that git reads as root. 'status' and 'describe' are therefore never constrained:
+// both run a configured core.fsmonitor hook ('describe' with --dirty), and 'describe'
+// also launches core.pager when pager.describe is set.
 func gtfoArgEvalGit(args []string, fn string) (bool, string) {
 	switch fn {
 	case "shell", "command", "file-read", "file-write":
@@ -375,21 +411,9 @@ func gtfoArgEvalGit(args []string, fn string) (bool, string) {
 	rest := args[idx+1:]
 
 	switch subcmd {
-	case "status":
-		for _, arg := range rest {
-			if !gtfoArgGitStatusSafeFlags[arg] {
-				return false, ""
-			}
-		}
 	case "rev-parse":
 		for _, arg := range rest {
 			if !gtfoArgGitRevParseSafeFlags[arg] && !gtfoArgIsSafeGitRef(arg) {
-				return false, ""
-			}
-		}
-	case "describe":
-		for _, arg := range rest {
-			if !gtfoArgGitDescribeSafeFlags[arg] && !gtfoArgIsGitAbbrevFlag(arg) && !gtfoArgIsSafeGitRef(arg) {
 				return false, ""
 			}
 		}
@@ -401,7 +425,7 @@ func gtfoArgEvalGit(args []string, fn string) (bool, string) {
 		return false, ""
 	}
 
-	return true, fmt.Sprintf("git is pinned to read-only non-paged subcommand %q without config, exec-path, or pager injection flags", strings.Join(args, " "))
+	return true, fmt.Sprintf("git is pinned to read-only subcommand %q, which neither refreshes the index nor starts a pager, without config, exec-path, or pager injection flags", strings.Join(args, " "))
 }
 
 func gtfoArgEvalApt(bin string, args []string, fn string) (bool, string) {

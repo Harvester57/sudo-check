@@ -47,6 +47,35 @@ func TestIsJSONPolicy(t *testing.T) {
 	}
 }
 
+func TestHasJSONPolicyKey(t *testing.T) {
+	tests := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"PolicyOnly", []byte(`{"User_Specs": []}`), true},
+		{"PolicyWithBOMAndWhitespace", []byte("\xef\xbb\xbf \n{\"Defaults\": []}"), true},
+		{"MixedKnownAndUnknownKeys", []byte(`{"Defaults": [], "foo": "bar"}`), true},
+		{"PolicyKeyWithWrongType", []byte(`{"User_Specs": "truncated"}`), true},
+		{"EmptyJSONObject", []byte(`{}`), false},
+		{"ArbitraryJSONObject", []byte(`{"foo": "bar"}`), false},
+		{"AuditReportJSON", []byte(`{"policy_findings": []}`), false},
+		{"NestedPolicyKeyOnly", []byte(`{"meta": {"User_Specs": []}}`), false},
+		{"JSONArray", []byte(`[{"User_Specs": []}]`), false},
+		{"RawSudoers", []byte("Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n"), false},
+		{"InvalidJSONBraces", []byte(`{"User_Specs": [`), false},
+		{"Empty", []byte("   "), false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HasJSONPolicyKey(tc.data); got != tc.want {
+				t.Errorf("HasJSONPolicyKey(%q) = %v, want %v", string(tc.data), got, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseDefaultsAndScopes(t *testing.T) {
 	input := `
 # Global defaults

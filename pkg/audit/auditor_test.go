@@ -1119,7 +1119,9 @@ func TestAuditCommands(t *testing.T) {
 	})
 
 	t.Run("NoexecImmuneBinariesAndWrapperRemediationAndHiddenNoPasswd", func(t *testing.T) {
-		immuneBins := []string{"docker", "podman", "kubectl", "sudo", "su", "bash", "systemctl"}
+		// systemd-run, at, snap and virsh hand execution to a daemon (PID 1, atd, snapd,
+		// libvirtd), so the catalogued technique never calls exec in the sudo'd process.
+		immuneBins := []string{"docker", "podman", "kubectl", "sudo", "su", "bash", "systemctl", "systemd-run", "at", "snap", "virsh"}
 		for _, bin := range immuneBins {
 			p := &SudoersPolicy{UserSpecs: []UserSpec{{
 				UserList: []Member{{Username: "alice"}},
@@ -1145,6 +1147,18 @@ func TestAuditCommands(t *testing.T) {
 				}
 			}
 		}
+
+		// A daemon client whose catalogued technique does exec locally ('crontab -e' starts
+		// an editor) stays mitigated by NOEXEC for shell/command.
+		localExec := &SudoersPolicy{UserSpecs: []UserSpec{{
+			UserList: []Member{{Username: "alice"}},
+			HostList: []Member{{Hostname: "ALL"}},
+			CmndSpecs: []CmndSpec{{
+				Options:  []Option{{"noexec": true}},
+				Commands: []Member{{Command: `/usr/bin/crontab ""`}},
+			}},
+		}}}
+		assertFindingPresent(t, AuditCommands(localExec, gtfoClient), "SUDO-GTFO-003")
 
 		// NOPASSWD + NOEXEC on a shell-only non-immune binary (chrt) downgrades all GTFObins
 		// findings to SUDO-GTFO-003 AND emits SUDO-CMD-005 so NOPASSWD is not hidden.

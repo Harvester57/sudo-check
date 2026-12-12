@@ -63,6 +63,13 @@ func isEditorBinary(binaryName string) bool {
 // because the binary is itself an interactive shell, a setuid/privilege wrapper
 // (where the dynamic linker strips LD_PRELOAD), a static/multi-call shell binary,
 // or a client delegating execution to a privileged daemon or runtime.
+//
+// A daemon client belongs here only when its catalogued shell/command technique runs
+// without the sudo'd process itself calling exec, because the finding prints that
+// technique: systemd-run (PID 1 starts the transient unit), at (atd runs the job),
+// snap (snapd runs the install hook) and virsh (libvirtd runs the interface script).
+// Clients whose catalogued technique does exec locally (for example 'crontab -e' or
+// busctl's unixexec transport) stay mitigated by NOEXEC and keep their file findings.
 var noexecImmuneBinaries = map[string]bool{
 	"sh":        true,
 	"bash":      true,
@@ -90,6 +97,11 @@ var noexecImmuneBinaries = map[string]bool{
 	"lxd":       true,
 	"ctr":       true,
 	"systemctl": true,
+
+	"systemd-run": true,
+	"at":          true,
+	"snap":        true,
+	"virsh":       true,
 }
 
 func isNoexecImmune(binaryName string) bool {

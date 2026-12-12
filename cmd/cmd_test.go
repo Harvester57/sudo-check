@@ -237,15 +237,25 @@ func TestScanCmd_Directories(t *testing.T) {
 		t.Errorf("expected 10-alice not to be audited twice when included via root sudoers")
 	}
 
-	// 2. Directory with JSON files (including one malformed JSON skipped with warning)
+	// 2. Directory with JSON files: a malformed JSON file fails the scan (it may be a
+	// truncated policy export), and the scan succeeds once it is removed.
 	resetFlags()
 	jsonDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(jsonDir, "valid.json"), []byte(`{"Defaults": [], "User_Specs": []}`), 0600); err != nil {
 		t.Fatalf("failed to write valid.json: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(jsonDir, "broken.json"), []byte(`{broken`), 0600); err != nil {
+	brokenJSONPath := filepath.Join(jsonDir, "broken.json")
+	if err := os.WriteFile(brokenJSONPath, []byte(`{broken`), 0600); err != nil {
 		t.Fatalf("failed to write broken.json: %v", err)
 	}
+	rootCmd.SetArgs([]string{"scan", jsonDir, "-f", "text", "--no-color"})
+	if err := rootCmd.Execute(); err == nil || !strings.Contains(err.Error(), "broken.json") {
+		t.Fatalf("expected scan on JSON directory to fail naming broken.json, got: %v", err)
+	}
+	if err := os.Remove(brokenJSONPath); err != nil {
+		t.Fatalf("failed to remove broken.json: %v", err)
+	}
+	resetFlags()
 	rootCmd.SetArgs([]string{"scan", jsonDir, "-f", "text", "--no-color"})
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatalf("scan on JSON directory failed: %v", err)
@@ -363,6 +373,115 @@ alice ALL=(root) NOPASSWD: /usr/bin/vim
 	if !foundCharlie {
 		t.Errorf("expected valid_policy.json findings for user 'charlie' in mixed directory; got findings: %+v", res.PolicyFindings)
 	}
+}
+
+// TestScanCmd_DirectoryFailsClosedOnUnparsablePolicy verifies that a directory scan never
+// reports on (or passes a --fail-on gate for) a policy it could only partly parse.
+func TestScanCmd_DirectoryFailsClosedOnUnparsablePolicy(t *testing.T) {
+	const hardenedRoot = `Defaults env_reset, use_pty, noexec, requiretty, ignore_dot, umask=0077
+Defaults secure_path="/usr/sbin:/usr/bin:/sbin:/bin", logfile="/var/log/sudo.log"
+Defaults passwd_timeout=1, timestamp_timeout=5
+`
+	const brokenDropIn = "mallory ALL=(ALL) NOPASSWD: ALL\nthis line is a syntax error\n"
+
+	writeFile := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+			t.Fatalf("failed to create %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatalf("failed to write %s: %v", path, err)
+		}
+	}
+
+	// runScan runs a gated directory scan and returns its error plus whether a report was written.
+	runScan := func(t *testing.T, dir string) (bool, error) {
+		t.Helper()
+		resetFlags()
+		outDir := filepath.Join(t.TempDir(), "out")
+		rootCmd.SetArgs([]string{"scan", dir, "-o", outDir, "-f", "json", "--fail-on", "LOW", "--no-color"})
+		err := rootCmd.Execute()
+		_, statErr := os.Stat(filepath.Join(outDir, "report.json"))
+		return statErr == nil, err
+	}
+
+	assertFailsClosed := func(t *testing.T, err error, reportWritten bool, wantInError ...string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("expected directory scan to fail, but it succeeded")
+		}
+		if errors.Is(err, ErrFailOnThreshold) {
+			t.Fatalf("expected a parse failure (exit 1), not a --fail-on gate result: %v", err)
+		}
+		for _, want := range wantInError {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("expected error to mention %q, got: %v", want, err)
+			}
+		}
+		if reportWritten {
+			t.Error("expected no report to be written for a partly parsed policy")
+		}
+	}
+
+	t.Run("BrokenDropInIncludedByCleanRootSudoers", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "sudoers"), hardenedRoot+"#includedir sudoers.d\n")
+		writeFile(t, filepath.Join(dir, "sudoers.d", "10-bad"), brokenDropIn)
+		reportWritten, err := runScan(t, dir)
+		assertFailsClosed(t, err, reportWritten, "10-bad", "could not be parsed")
+	})
+
+	t.Run("BrokenStandaloneDropInBesideValidOne", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "10-ok"), "alice ALL=(root) /usr/bin/id\n")
+		writeFile(t, filepath.Join(dir, "20-bad"), brokenDropIn)
+		writeFile(t, filepath.Join(dir, "30-also-bad"), "another syntax error\n")
+		reportWritten, err := runScan(t, dir)
+		assertFailsClosed(t, err, reportWritten, "2 policy file(s)", "20-bad", "30-also-bad")
+	})
+
+	t.Run("PolicyShapedJSONThatDoesNotDecode", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "10-ok"), "alice ALL=(root) /usr/bin/id\n")
+		writeFile(t, filepath.Join(dir, "policy.json"), `{"User_Specs": "truncated"}`)
+		reportWritten, err := runScan(t, dir)
+		assertFailsClosed(t, err, reportWritten, "policy.json")
+	})
+
+	t.Run("PolicyJSONWithUnknownTopLevelKey", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "10-ok"), "alice ALL=(root) /usr/bin/id\n")
+		writeFile(t, filepath.Join(dir, "policy.json"), `{
+			"x_exported_by": "tool",
+			"User_Specs": [{
+				"User_List": [{"username": "mallory"}],
+				"Host_List": [{"hostname": "ALL"}],
+				"Cmnd_Specs": [{"runasusers": [{"username": "ALL"}], "Options": [{"authenticate": false}], "Commands": [{"command": "ALL"}]}]
+			}]
+		}`)
+		reportWritten, err := runScan(t, dir)
+		assertFailsClosed(t, err, reportWritten, "policy.json", "unrecognized top-level keys")
+	})
+
+	t.Run("OnlyNonPolicyJSONIsNotACleanResult", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "metadata.json"), `{"hello":"world"}`)
+		reportWritten, err := runScan(t, dir)
+		assertFailsClosed(t, err, reportWritten, "no auditable")
+	})
+
+	t.Run("ValidDirectoryStillReachesTheGate", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "sudoers"), hardenedRoot+"#includedir sudoers.d\n")
+		writeFile(t, filepath.Join(dir, "sudoers.d", "10-mallory"), "mallory ALL=(ALL) NOPASSWD: ALL\n")
+		reportWritten, err := runScan(t, dir)
+		if !errors.Is(err, ErrFailOnThreshold) {
+			t.Fatalf("expected the --fail-on gate to trip on the parsed drop-in, got: %v", err)
+		}
+		if !reportWritten {
+			t.Error("expected report.json to be written for a fully parsed policy")
+		}
+	})
 }
 
 func TestScanCmd_SingleNonPolicyJSONReturnsError(t *testing.T) {
